@@ -1,5 +1,4 @@
-
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import './Visitor.css';
 import {
@@ -20,7 +19,6 @@ function Visitor({ residentId }) {
 
   const getAuthConfig = () => {
     const token = sessionStorage.getItem('token');
-
     return {
       headers: {
         Authorization: `Bearer ${token}`
@@ -39,33 +37,18 @@ function Visitor({ residentId }) {
       setLoading(true);
       setErrorMsg('');
 
-      const params = {};
-
-      if (searchQuery.trim()) {
-        params.search = searchQuery.trim();
-      }
-
-      if (categoryFilter !== 'all') {
-        params.category = categoryFilter;
-      }
-
-      if (activeTab !== 'all') {
-        params.status = activeTab;
-      }
-
       const response = await axios.get(
         `http://localhost:5000/api/resident/${residentId}/visitor_logs`,
-        {
-          ...getAuthConfig(),
-          params
-        }
+        getAuthConfig()
       );
 
       setVisitors(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error('Error fetching visitors:', error);
       setErrorMsg(
-        error.response?.data?.message || 'Unable to load visitor history.'
+        error.response?.data?.message ||
+          error.response?.data?.error ||
+          'Unable to load visitor history.'
       );
     } finally {
       setLoading(false);
@@ -74,7 +57,49 @@ function Visitor({ residentId }) {
 
   useEffect(() => {
     fetchVisitors();
-  }, [residentId, activeTab, categoryFilter]);
+  }, [residentId]);
+
+  // Client-side filtering for Tabs, Category, and Search
+  const filteredVisitors = useMemo(() => {
+    return visitors.filter((v) => {
+      const status = (v.status || '').toLowerCase();
+      const type = (v.type || 'Guest').toLowerCase();
+      const query = searchQuery.trim().toLowerCase();
+
+      // 1. Tab Filtering
+      if (activeTab === 'inside') {
+        // Inside Now: Approved and hasn't exited yet
+        if (!(status === 'approved' && !v.exitTime)) return false;
+      } else if (activeTab === 'Pending') {
+        if (status !== 'pending' && status !== 'expected') return false;
+      } else if (activeTab === 'Denied') {
+        if (status !== 'denied' && status !== 'rejected' && status !== 'blocked') {
+          return false;
+        }
+      }
+
+      // 2. Category Filtering
+      if (categoryFilter !== 'all') {
+        if (type !== categoryFilter.toLowerCase()) return false;
+      }
+
+      // 3. Search Filtering (Name, Phone, Vehicle, or Gate)
+      if (query) {
+        const matchesName = (v.visName || '').toLowerCase().includes(query);
+        const matchesPhone = (v.phone || '').toLowerCase().includes(query);
+        const matchesVehicle = (v.vehicleNumber || v.vehicle || '')
+          .toLowerCase()
+          .includes(query);
+        const matchesGate = (v.entryGate || '').toLowerCase().includes(query);
+
+        if (!matchesName && !matchesPhone && !matchesVehicle && !matchesGate) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [visitors, activeTab, categoryFilter, searchQuery]);
 
   const handleCheckIn = async (id) => {
     try {
@@ -83,7 +108,6 @@ function Visitor({ residentId }) {
         {},
         getAuthConfig()
       );
-
       await fetchVisitors();
     } catch (error) {
       console.error('Error marking check-in:', error);
@@ -100,7 +124,6 @@ function Visitor({ residentId }) {
         {},
         getAuthConfig()
       );
-
       await fetchVisitors();
     } catch (error) {
       console.error('Error marking check-out:', error);
@@ -112,7 +135,6 @@ function Visitor({ residentId }) {
 
   const formatDateTime = (dt) => {
     if (!dt) return '--:--';
-
     return new Date(dt).toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit'
@@ -130,17 +152,17 @@ function Visitor({ residentId }) {
         </button>
 
         <button
-          className={activeTab === 'Approved' ? 'tab-btn-active' : 'tab-btn'}
-          onClick={() => setActiveTab('Approved')}
+          className={activeTab === 'inside' ? 'tab-btn-active' : 'tab-btn'}
+          onClick={() => setActiveTab('inside')}
         >
           <FaUserCheck /> Inside Now
         </button>
 
         <button
-          className={activeTab === 'Expected' ? 'tab-btn-active' : 'tab-btn'}
-          onClick={() => setActiveTab('Expected')}
+          className={activeTab === 'Pending' ? 'tab-btn-active' : 'tab-btn'}
+          onClick={() => setActiveTab('Pending')}
         >
-          <FaClock /> Expected
+          <FaClock /> Expected / Pending
         </button>
 
         <button
@@ -153,14 +175,10 @@ function Visitor({ residentId }) {
 
       <div className="filter-bar">
         <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            fetchVisitors();
-          }}
+          onSubmit={(e) => e.preventDefault()}
           className="search-box"
         >
           <FaSearch className="search-icon" />
-
           <input
             type="text"
             placeholder="Search by Name, Phone or Vehicle..."
@@ -187,7 +205,7 @@ function Visitor({ residentId }) {
           <div className="loading-state">Loading Visitors History...</div>
         ) : errorMsg ? (
           <div className="empty-state">{errorMsg}</div>
-        ) : visitors.length === 0 ? (
+        ) : filteredVisitors.length === 0 ? (
           <div className="empty-state">No Visitors Found</div>
         ) : (
           <table className="visitors-table">
@@ -195,7 +213,6 @@ function Visitor({ residentId }) {
               <tr>
                 <th>Visitors</th>
                 <th>Category</th>
-                <th>Vehicle No.</th>
                 <th>Date</th>
                 <th>Entry Time</th>
                 <th>Exit Time</th>
@@ -205,74 +222,82 @@ function Visitor({ residentId }) {
             </thead>
 
             <tbody>
-              {visitors.map((v) => (
-                <tr key={v.id}>
-                  <td>
-                    <div className="visitor-info-cell">
-                      <span className="avatar-circle">
-                        {(v.name || 'V').charAt(0).toUpperCase()}
-                      </span>
+              {filteredVisitors.map((v) => {
+                const statusLower = (v.status || 'Pending').toLowerCase();
 
-                      <div>
-                        <strong>{v.name}</strong>
-                        <small>{v.phone}</small>
+                return (
+                  <tr key={v.id}>
+                    <td>
+                      <div className="visitor-info-cell">
+                        <span className="avatar-circle">
+                          {(v.visName || 'V').charAt(0).toUpperCase()}
+                        </span>
+
+                        <div>
+                          <strong>{v.visName}</strong>
+                          <small>{v.phone || v.entryGate}</small>
+                        </div>
                       </div>
-                    </div>
-                  </td>
+                    </td>
 
-                  <td>
-                    <span className={`category-tag ${(v.type || 'Guest').toLowerCase()}`}>
-                      {v.type || 'Guest'}
-                    </span>
-                  </td>
-
-                  <td>{v.vehicle_no || 'N/A'}</td>
-
-                  <td>
-                    {v.createdAt
-                      ? new Date(v.createdAt).toLocaleDateString()
-                      : '--'}
-                  </td>
-
-                  <td>{formatDateTime(v.entryTime)}</td>
-
-                  <td>{formatDateTime(v.exitTime)}</td>
-
-                  <td>
-                    <span
-                      className={`status-badge ${(v.status || 'Expected')
-                        .toLowerCase()
-                        .replace(/\s+/g, '-')}`}
-                    >
-                      {v.status || 'Expected'}
-                    </span>
-                  </td>
-
-                  <td>
-                    {v.status === 'Expected' && (
-                      <button
-                        onClick={() => handleCheckIn(v.id)}
-                        className="action-btn checkin-btn"
+                    <td>
+                      <span
+                        className={`category-tag ${(
+                          v.type || 'Guest'
+                        ).toLowerCase()}`}
                       >
-                        Check In
-                      </button>
-                    )}
+                        {v.type || 'Guest'}
+                      </span>
+                    </td>
 
-                    {v.status === 'Approved' && !v.exitTime && (
-                      <button
-                        onClick={() => handleCheckOut(v.id)}
-                        className="action-btn checkout-btn"
+                    <td>
+                      {v.createdAt
+                        ? new Date(v.createdAt).toLocaleDateString()
+                        : '--'}
+                    </td>
+
+                    <td>{formatDateTime(v.entryTime)}</td>
+
+                    <td>{formatDateTime(v.exitTime)}</td>
+
+                    <td>
+                      <span
+                        className={`status-badge ${statusLower.replace(
+                          /\s+/g,
+                          '-'
+                        )}`}
                       >
-                        Check Out
-                      </button>
-                    )}
+                        {v.status || 'Pending'}
+                      </span>
+                    </td>
 
-                    {v.exitTime && (
-                      <span className="completed-lbl">Completed</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                    <td>
+                      {(statusLower === 'pending' ||
+                        statusLower === 'expected') && (
+                        <button
+                          onClick={() => handleCheckIn(v.id)}
+                          className="action-btn checkin-btn"
+                        >
+                          Check In
+                        </button>
+                      )}
+
+                      {statusLower === 'approved' && !v.exitTime && (
+                        <button
+                          onClick={() => handleCheckOut(v.id)}
+                          className="action-btn checkout-btn"
+                        >
+                          Check Out
+                        </button>
+                      )}
+
+                      {(v.exitTime || statusLower === 'exited') && (
+                        <span className="completed-lbl">Completed</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
